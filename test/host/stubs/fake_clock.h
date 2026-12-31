@@ -22,5 +22,20 @@ uint32_t fake_clock_ms(void);
 
 void fake_clock_advance_ms(uint32_t ms);
 
-/** Rewinds to zero. Call from the per-test fixture. */
+/** Advance by @p us microseconds, running scheduled events on the way. */
+void fake_clock_advance_us(int64_t us);
+
+/** Virtual time in microseconds. Reading it does not move the clock, unlike
+ *  esp_timer_get_time(). */
+int64_t fake_clock_now_us(void);
+
+/** Run @p fn when virtual time reaches @p at_us, with the clock standing at
+ *  @p at_us. A time already past runs at the next advance. */
+void fake_clock_at(int64_t at_us, void (*fn)(void *), void *arg);
+
+/** Time of the earliest scheduled event, or -1 when none is pending. */
+int64_t fake_clock_next_event_us(void);
+
+/** Rewinds to zero and drops scheduled events. Call from the per-test
+ *  fixture. */
 void fake_clock_reset(void);

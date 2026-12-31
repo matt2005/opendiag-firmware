@@ -18,6 +18,10 @@ int contract_stop(void) {
     return result == ESP_OK && idf_stub_lock_balance() == 0 ? 0 : -1;
 }
 
+/* A library with a wire model of its own (the K-line emulation) defines this;
+ * the fake-bus contract has none to reset. */
+__attribute__((weak)) void contract_wire_reset(void) {}
+
 int contract_reset(void) {
     static bool initialized;
 
@@ -35,6 +39,7 @@ int contract_reset(void) {
     fake_can_reset();
     fake_bus_reset_all();
     fake_port_reset();
+    contract_wire_reset();
     idf_stub_set_created_task(xTaskGetCurrentTaskHandle());
     if (vif_link_start(&j2534_frontend) != ESP_OK)
         return -1;
@@ -54,6 +59,18 @@ static int byte_bus(unsigned protocol) {
         return -1;
     }
 }
+
+/*
+ * Five baud init against the fake K-line: the address the last initialisation
+ * asked for (0 before any), and the result the next and later ones return.
+ * The fake does not model the ECU, so these check the request and the
+ * failure path through the RPC, not the handshake.
+ */
+int contract_kline_last_address(void) {
+    return fake_bus_kline_last_init()->address;
+}
+
+void contract_kline_connect_result(int rc) { fake_bus_kline_connect_result(rc); }
 
 int contract_sent_count(unsigned protocol) {
     if (protocol == J2534_CAN)

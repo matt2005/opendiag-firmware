@@ -125,8 +125,8 @@ class Session:
         self.channel = None
 
     def connect(self, protocol=3, flags=None):
-        pins = {1: [2], 2: [2, 10], 3: [7], 5: [6, 14], 6: [6, 14]}[protocol]
-        rate = {1: 10400, 2: 41600, 3: 10400, 5: 500000, 6: 500000}[protocol]
+        pins = {1: [2], 2: [2, 10], 3: [7], 4: [7, 15], 5: [6, 14], 6: [6, 14]}[protocol]
+        rate = {1: 10400, 2: 41600, 3: 10400, 4: 10400, 5: 500000, 6: 500000}[protocol]
         if flags is None:
             flags = 0x1000 if protocol == 3 else 0
         arguments = [self.device, protocol, flags, rate]
@@ -250,28 +250,34 @@ def read_many(session, count, timeout=0, size=64):
     return status, received
 
 
+@contextmanager
+def open_session(libraries, firmware_path, protocol=3, version="0404", peer_factory=None,
+                 firmware_class=Firmware):
+    """A driver session over TCP to the firmware core, as (Session, Firmware)."""
+    firmware = firmware_class(firmware_path)
+    try:
+        with tempfile.TemporaryDirectory(prefix="opendiag-repeat-") as temporary:
+            root = Path(temporary)
+            native, legacy = install_libraries(*libraries, root)
+            peer = firmware.peer_type() if peer_factory is None else peer_factory(firmware)
+            with Server(peer) as server:
+                configure(root, server.port)
+                session = Session(legacy if version == "0404" else native, version)
+                try:
+                    name = b"J2534-1:" if version == "0500" else None
+                    require_success(session.api.PassThruOpen(name, c.byref(session.device)), "PassThruOpen")
+                    session.connect(protocol)
+                    yield session, firmware
+                finally:
+                    if session.device.value:
+                        require_success(session.api.PassThruClose(session.device), "PassThruClose")
+    finally:
+        firmware.stop()
+
+
 class ContractTests(unittest.TestCase):
-    @contextmanager
     def session(self, protocol=3, version="0404", peer_factory=None):
-        firmware = Firmware(FIRMWARE)
-        try:
-            with tempfile.TemporaryDirectory(prefix="opendiag-repeat-") as temporary:
-                root = Path(temporary)
-                native, legacy = install_libraries(*LIBRARIES, root)
-                peer = firmware.peer_type() if peer_factory is None else peer_factory(firmware)
-                with Server(peer) as server:
-                    configure(root, server.port)
-                    session = Session(legacy if version == "0404" else native, version)
-                    try:
-                        name = b"J2534-1:" if version == "0500" else None
-                        require_success(session.api.PassThruOpen(name, c.byref(session.device)), "PassThruOpen")
-                        session.connect(protocol)
-                        yield session, firmware
-                    finally:
-                        if session.device.value:
-                            require_success(session.api.PassThruClose(session.device), "PassThruClose")
-        finally:
-            firmware.stop()
+        return open_session(LIBRARIES, FIRMWARE, protocol, version, peer_factory)
 
 
 class HarnessTests(ContractTests):
