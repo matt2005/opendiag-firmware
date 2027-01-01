@@ -12,11 +12,11 @@
  * neither blocks the worker until the peer changes something, and aborts a
  * caller, so a test cannot hang silently.
  */
-#include "driver_rtos.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "driver_rtos.h"
 #include "fake_clock.h"
 
 struct driver_queue {
@@ -27,9 +27,11 @@ struct driver_queue {
 };
 
 static pthread_mutex_t big = PTHREAD_MUTEX_INITIALIZER;
-/* Signalled on every state change; a blocked worker rechecks what it waits for. */
+/* Signalled on every state change; a blocked worker rechecks what it waits for.
+ */
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-/* Signalled when the worker blocks or exits; the peer waits here to settle it. */
+/* Signalled when the worker blocks or exits; the peer waits here to settle it.
+ */
 static pthread_cond_t settled = PTHREAD_COND_INITIALIZER;
 static uint64_t wakeups, blocked_at;
 static bool worker_waiting, worker_alive;
@@ -49,7 +51,8 @@ static void notify_change(void) {
 }
 
 static int64_t deadline_for(TickType_t wait) {
-    return wait == portMAX_DELAY ? -1 : fake_clock_now_us() + (int64_t)wait * 1000;
+    return wait == portMAX_DELAY ? -1
+                                 : fake_clock_now_us() + (int64_t)wait * 1000;
 }
 
 static bool timed_out(int64_t deadline) {
@@ -96,7 +99,8 @@ static void wait_step(int64_t deadline) {
         block_worker();
         return;
     }
-    /* The worker acts at the present time before the caller's wait passes any. */
+    /* The worker acts at the present time before the caller's wait passes any.
+     */
     settle();
     int64_t target = deadline;
     int64_t next = fake_clock_next_event_us();
@@ -199,7 +203,8 @@ BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t wait) {
     return pdTRUE;
 }
 
-BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *woken) {
+BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item,
+                             BaseType_t *woken) {
     if (woken)
         *woken = pdFALSE;
     return xQueueSend(q, item, 0);
@@ -217,14 +222,17 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait) {
         q->selected--;
     if (q->item_size) {
         memcpy(item, q->data, q->item_size);
-        memmove(q->data, (char *)q->data + q->item_size, (q->count - 1) * q->item_size);
+        memmove(q->data, (char *)q->data + q->item_size,
+                (q->count - 1) * q->item_size);
     }
     q->count--;
     notify_change();
     return pdTRUE;
 }
 
-QueueSetHandle_t xQueueCreateSet(UBaseType_t n) { return xQueueCreate(n, sizeof(void *)); }
+QueueSetHandle_t xQueueCreateSet(UBaseType_t n) {
+    return xQueueCreate(n, sizeof(void *));
+}
 
 BaseType_t xQueueAddToSet(QueueSetMemberHandle_t q, QueueSetHandle_t set) {
     if (q->set || q->count)
@@ -240,7 +248,8 @@ BaseType_t xQueueRemoveFromSet(QueueSetMemberHandle_t q, QueueSetHandle_t set) {
     return pdPASS;
 }
 
-QueueSetMemberHandle_t xQueueSelectFromSet(QueueSetHandle_t set, TickType_t wait) {
+QueueSetMemberHandle_t xQueueSelectFromSet(QueueSetHandle_t set,
+                                           TickType_t wait) {
     int64_t deadline = deadline_for(wait);
 
     while (set->count == 0) {
@@ -266,7 +275,9 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void) {
 
 SemaphoreHandle_t xSemaphoreCreateBinary(void) { return xQueueCreate(1, 0); }
 
-BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) { return xQueueSend(sem, NULL, 0); }
+BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) {
+    return xQueueSend(sem, NULL, 0);
+}
 
 BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken) {
     return xSemaphoreGive(sem);
@@ -290,8 +301,8 @@ static void *worker_main(void *unused) {
     return NULL;
 }
 
-BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
-                       UBaseType_t priority, TaskHandle_t *created) {
+BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack,
+                       void *arg, UBaseType_t priority, TaskHandle_t *created) {
     (void)name;
     (void)stack;
     (void)priority;

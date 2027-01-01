@@ -2,7 +2,8 @@
 #pragma once
 /* Suites that link idf_stub.c's semaphores too take the driver_ names, so the
  * two do not clash. The K-line contract leaves idf_stub's out and sets
- * DRIVER_RTOS_PLAIN_SEMAPHORES, so the frontend and the driver share one set. */
+ * DRIVER_RTOS_PLAIN_SEMAPHORES, so the frontend and the driver share one set.
+ */
 #ifndef DRIVER_RTOS_PLAIN_SEMAPHORES
 #define xSemaphoreCreateMutex driver_create_mutex
 #define xSemaphoreTake driver_sem_take

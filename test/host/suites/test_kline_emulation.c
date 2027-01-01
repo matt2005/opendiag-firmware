@@ -36,9 +36,7 @@ void td_setup(void) {
     driver_yield_on_select = true;
 }
 
-void td_teardown(void) {
-    kline_bus_ops.close();
-}
+void td_teardown(void) { kline_bus_ops.close(); }
 
 static void five_baud_init(uint32_t mod, bus_init_t *out) {
     bus_init_t init = {0};
@@ -59,8 +57,8 @@ TEST(five_baud_init_against_the_emulated_ecu_gets_keys_and_its_address) {
     TEST_ASSERT_EQUAL_INT(0x33, fake_kline_phy_decoded_address());
     TEST_ASSERT_EQUAL_INT(0x08, out.key[0]);
     TEST_ASSERT_EQUAL_INT(0x08, out.key[1]);
-    TEST_ASSERT_EQUAL_INT(0, kline_bus_ops.ioctl(BUS_IOCTL_GET_LINK, NULL,
-                                                 &link));
+    TEST_ASSERT_EQUAL_INT(0,
+                          kline_bus_ops.ioctl(BUS_IOCTL_GET_LINK, NULL, &link));
     TEST_ASSERT_TRUE(link.connected);
     TEST_ASSERT_EQUAL_INT(0x33, link.address);
     TEST_ASSERT_EQUAL_INT(KLINE_VARIANT_ISO9141, link.variant);
@@ -97,16 +95,16 @@ TEST(kwp_request_after_init_gets_the_ecu_reply_through_the_driver) {
      * frame up with the checksum byte on the end. */
     TEST_ASSERT_EQUAL_INT(sizeof(tester_present_ok) + 1,
                           kline_bus_ops.recv(&rx, 500));
-    TEST_ASSERT_EQUAL_INT(0, memcmp(buf, tester_present_ok,
-                                    sizeof(tester_present_ok)));
+    TEST_ASSERT_EQUAL_INT(
+        0, memcmp(buf, tester_present_ok, sizeof(tester_present_ok)));
     TEST_ASSERT_EQUAL_INT(0x24, buf[sizeof(tester_present_ok)]);
 
     TEST_ASSERT_EQUAL_INT(1, fake_kline_phy_frames_received());
     size_t len;
     const uint8_t *frame = fake_kline_phy_frame(0, &len);
     TEST_ASSERT_EQUAL_INT(sizeof(tester_present) + 1, len);
-    TEST_ASSERT_EQUAL_INT(0, memcmp(frame, tester_present,
-                                    sizeof(tester_present)));
+    TEST_ASSERT_EQUAL_INT(
+        0, memcmp(frame, tester_present, sizeof(tester_present)));
     TEST_ASSERT_EQUAL_INT(0xE4, frame[len - 1]);
 }
 

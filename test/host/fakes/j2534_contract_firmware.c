@@ -70,7 +70,9 @@ int contract_kline_last_address(void) {
     return fake_bus_kline_last_init()->address;
 }
 
-void contract_kline_connect_result(int rc) { fake_bus_kline_connect_result(rc); }
+void contract_kline_connect_result(int rc) {
+    fake_bus_kline_connect_result(rc);
+}
 
 int contract_sent_count(unsigned protocol) {
     if (protocol == J2534_CAN)

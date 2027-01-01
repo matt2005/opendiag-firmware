@@ -24,7 +24,8 @@ void driver_rtos_serve_callers(void);
  * lock around each call, and leaves it once the worker has waited again. */
 void driver_rtos_enter(void);
 void driver_rtos_leave(void);
-/* Moves the fake clock by @p us, settling the worker at each scheduled event. */
+/* Moves the fake clock by @p us, settling the worker at each scheduled event.
+ */
 void driver_rtos_advance_us(int64_t us);
 /* Moves the fake clock by at most @p us, and stops at the next scheduled event,
  * so a caller that polls between steps sees what each event delivered. */

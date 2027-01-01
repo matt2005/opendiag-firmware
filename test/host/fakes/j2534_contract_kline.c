@@ -34,7 +34,8 @@ int contract_kline_frames_received(void) {
     return fake_kline_phy_frames_received();
 }
 
-/* Complete frame @p index the ECU received, checksum included. Its length, or -1. */
+/* Complete frame @p index the ECU received, checksum included. Its length, or
+ * -1. */
 int contract_kline_frame(unsigned index, uint8_t *data, size_t cap) {
     size_t len;
     const uint8_t *frame = fake_kline_phy_frame((int)index, &len);
