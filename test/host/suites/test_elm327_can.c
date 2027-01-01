@@ -1347,3 +1347,91 @@ TEST(a_reset_returns_the_receive_filter_to_the_default) {
         expect_the_filter_is_gone();
     }
 }
+
+TEST(mr_on_11bit_can_compares_only_the_low_three_bits_of_the_middle_byte) {
+    static const uint8_t low[8] = {0x02, 0x01, 0x0D, 0, 0, 0, 0, 0};
+    static const uint8_t high[8] = {0x02, 0x01, 0x0C, 0, 0, 0, 0, 0};
+
+    on_can_11bit();
+    /* AT MR 10 is AT MR 0 on 11-bit CAN (p.26): the first digit is what counts.
+     */
+    TEST_ASSERT_EQUAL_STRING("", elm_ask("ATMR10\r"));
+    TEST_ASSERT_TRUE(fake_can_last_listen_only());
+    fake_can_stage_stale(0x7E8, 8, high);
+    fake_can_stage_stale(0x0E8, 8, low);
+    fake_port_reset();
+    elm327_frontend.poll();
+    TEST_ASSERT_EQUAL_STRING("0E8 02 01 0D 00 00 00 00 00 \r",
+                             fake_port_text(0));
+    TEST_ASSERT_EQUAL_STRING("STOPPED\r" ELM_PROMPT, elm_ask("X"));
+}
+
+TEST(ma_on_11bit_can_shows_every_frame_the_receive_filter_passes) {
+    static const uint8_t high[8] = {0x02, 0x01, 0x0C, 0, 0, 0, 0, 0};
+    static const uint8_t low[8] = {0x02, 0x01, 0x0D, 0, 0, 0, 0, 0};
+
+    on_can_11bit();
+    TEST_ASSERT_EQUAL_STRING("", elm_ask("ATMA\r"));
+    TEST_ASSERT_TRUE(fake_can_last_listen_only());
+    fake_can_stage_stale(0x7E8, 8, high);
+    fake_can_stage_stale(0x0E8, 8, low);
+    fake_port_reset();
+    elm327_frontend.poll();
+    TEST_ASSERT_EQUAL_STRING("7E8 02 01 0C 00 00 00 00 00 \r"
+                             "0E8 02 01 0D 00 00 00 00 00 \r",
+                             fake_port_text(0));
+    TEST_ASSERT_EQUAL_STRING("STOPPED\r" ELM_PROMPT, elm_ask("X"));
+}
+
+TEST(mr_on_29bit_can_compares_bits_8_to_15) {
+    static const uint8_t match[8] = {0x02, 0x01, 0x0C, 0, 0, 0, 0, 0};
+    static const uint8_t other[8] = {0x02, 0x01, 0x0D, 0, 0, 0, 0, 0};
+
+    elm_echo_off();
+    elm_ok("ATSP7\r");
+    elm_ok("ATH1\r");
+    /* Bits 8 to 15 of 18DAF110 are F1, those of 18DA1110 are 11 (p.23). */
+    TEST_ASSERT_EQUAL_STRING("", elm_ask("ATMRF1\r"));
+    fake_can_stage_stale(0x18DA1110 | CAN_EFF_FLAG, 8, other);
+    fake_can_stage_stale(0x18DAF110 | CAN_EFF_FLAG, 8, match);
+    fake_port_reset();
+    elm327_frontend.poll();
+    TEST_ASSERT_EQUAL_STRING("18DAF110 02 01 0C 00 00 00 00 00 \r",
+                             fake_port_text(0));
+    elm_ask("X");
+}
+
+TEST(mt_on_11bit_can_compares_the_whole_low_byte) {
+    static const uint8_t to_e8[8] = {0x02, 0x01, 0x0C, 0, 0, 0, 0, 0};
+    static const uint8_t to_e9[8] = {0x02, 0x01, 0x0D, 0, 0, 0, 0, 0};
+
+    on_can_11bit();
+    TEST_ASSERT_EQUAL_STRING("", elm_ask("ATMTE8\r"));
+    fake_can_stage_stale(0x7E8, 8, to_e8);
+    fake_can_stage_stale(0x7E9, 8, to_e9);
+    fake_can_stage_stale(0x0E8, 8, to_e8);
+    fake_port_reset();
+    elm327_frontend.poll();
+    /* Bits 0 to 7 are E8 in 7E8 and 0E8, and E9 in 7E9 (p.24). */
+    TEST_ASSERT_EQUAL_STRING("7E8 02 01 0C 00 00 00 00 00 \r"
+                             "0E8 02 01 0C 00 00 00 00 00 \r",
+                             fake_port_text(0));
+    elm_ask("X");
+}
+
+TEST(ma_on_11bit_can_is_narrowed_by_cra) {
+    static const uint8_t wanted[8] = {0x02, 0x01, 0x0C, 0, 0, 0, 0, 0};
+    static const uint8_t other[8] = {0x02, 0x01, 0x0D, 0, 0, 0, 0, 0};
+
+    on_can_11bit();
+    elm_ok("ATCRA7E8\r");
+    TEST_ASSERT_EQUAL_STRING("", elm_ask("ATMA\r"));
+    fake_can_stage_stale(0x0E8, 8, other);
+    fake_can_stage_stale(0x7E8, 8, wanted);
+    fake_port_reset();
+    elm327_frontend.poll();
+    /* AT MA is affected by the receive filter set with AT CRA (p.26). */
+    TEST_ASSERT_EQUAL_STRING("7E8 02 01 0C 00 00 00 00 00 \r",
+                             fake_port_text(0));
+    elm_ask("X");
+}

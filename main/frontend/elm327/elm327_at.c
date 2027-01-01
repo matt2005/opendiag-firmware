@@ -306,6 +306,13 @@ typedef struct {
      */
     elm327_can_signal_t can_signal;
     bool can_signal_known;
+
+    /**
+     * AT MA, MR or MT on K-Line: 'A', 'R' or 'T' while monitoring, else 0.
+     * monitor_addr is the byte MR or MT compares with.
+     */
+    char monitor;
+    uint8_t monitor_addr;
 } elm327_ctx_t;
 
 static elm327_ctx_t g_elm327;
@@ -369,6 +376,7 @@ static void elm327_kline_reconcile(elm327_ctx_t *e);
 static void elm327_kline_apply_wakeup(elm327_ctx_t *e);
 
 static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd);
+static bool elm327_at_monitor_command(elm327_ctx_t *e, const char *cmd);
 static unsigned elm327_can_addr_len(const elm327_ctx_t *e);
 static bool elm327_can_addr_ok(const elm327_ctx_t *e, const uint8_t *data,
                                unsigned dlc);
@@ -1515,6 +1523,9 @@ static void elm327_at_command_handler(elm327_ctx_t *e, const char *cmd) {
          * so there is nothing to switch; accepted so a client that asks is
          * not turned away. */
         elm327_send_string(e, "OK\r");
+    } else if (elm327_at_monitor_command(e, cmd)) {
+        /* Answered by the monitor handler: a monitor prints no prompt until
+         * it is stopped. */
     } else if (elm327_at_extra_command(e, cmd)) {
         /* Answered by the extended command handler. */
     } else {
@@ -1867,6 +1878,18 @@ static bool elm327_can_is_11bit(const elm327_ctx_t *e) {
 #define ELM327_CAN_PRIORITY_MASK 0x1C000000u
 
 /**
+ * @brief Whether @p id passes the AT CRA / CF / CM filter that is set.
+ *
+ * Only meaningful after `can_filter` is set. The identifier is compared in the
+ * frame format it arrived in, and the size check is the caller's.
+ */
+static bool elm327_can_filter_id_ok(const elm327_ctx_t *e, uint32_t id) {
+    uint32_t raw = id & ((id & CAN_EFF_FLAG) ? CAN_EFF_MASK : CAN_SFF_MASK);
+
+    return ((raw ^ e->settings.cf_id) & e->settings.cf_mask) == 0;
+}
+
+/**
  * @brief Is @p id one this request could be answered on?
  *
  * ISO 15765-4 clause 8 fixes both ranges: 0x7E8 to 0x7EF for the 11 bit
@@ -1899,8 +1922,7 @@ static bool elm327_can_reply_id_ok(const elm327_ctx_t *e, uint32_t id) {
     /* AT CRA / CF / CM: the client said which identifiers it wants, and that
      * is the whole test - a cluster at 7C0 is nowhere near 7E8. */
     if (e->settings.can_filter) {
-        uint32_t raw = id & (extended ? CAN_EFF_MASK : CAN_SFF_MASK);
-        return ((raw ^ e->settings.cf_id) & e->settings.cf_mask) == 0;
+        return elm327_can_filter_id_ok(e, id);
     }
 
     if (!extended) {
@@ -3632,7 +3654,8 @@ static void elm327_parse_command(elm327_ctx_t *e, const char *cmd) {
     }
 
 done:
-    elm327_send_string(e, "\r>");
+    if (!e->monitor)
+        elm327_send_string(e, "\r>");
     elm327_uart_flush(e);
 }
 
@@ -3718,6 +3741,140 @@ static void elm327_feed_byte(elm327_ctx_t *e, char val) {
  * Front-end
  * ------------------------------------------------------------------ */
 
+/*
+ * AT MA, MR and MT on K-Line. The line is opened without an initialisation, so
+ * the adapter never drives pin 7 or sends a wakeup message: a quiet monitor
+ * (ELM327DSL v2.3 p.22). MR matches the target, the second header byte, and MT
+ * the source, the third (p.23-24). Bus traffic is framed by the P1max gap.
+ */
+static void elm327_monitor_poll_kline(elm327_ctx_t *e) {
+    uint8_t data[64];
+    char line[3 * sizeof(data) + 2];
+    bool printed = false;
+
+    for (unsigned i = 0; i < 16; i++) {
+        bus_msg_t msg = {.data = data, .cap = sizeof(data)};
+        if (vif_bus_recv(VIF_OWNER_LINK, VIF_BUS_KLINE, &msg, 0) < 0)
+            break;
+        if (msg.len == 0)
+            continue; /* a loss marker */
+        if (e->monitor != 'A' &&
+            (msg.len < 3 || data[e->monitor == 'R' ? 1 : 2] != e->monitor_addr))
+            continue;
+        *elm327_append_hex(e, line, data, msg.len) = '\0';
+        elm327_send_string(e, line);
+        elm327_send_string(e, "\r");
+        printed = true;
+    }
+    if (printed)
+        elm327_uart_flush(e);
+}
+
+/*
+ * AT MA, MR and MT on CAN. MA shows every frame that passes the receive filter,
+ * which AT CRA and CF set (p.26). MT compares bits 0 to 7 of the ID, the
+ * transmitter (p.24). MR compares bits 8 to 15 of a 29-bit ID (p.23). An 11-bit
+ * ID keeps only its three high bits there, so MR compares just the low three
+ * bits of its argument (p.26): AT MR 10 shows the 11-bit IDs whose first digit
+ * is 0. Frames of the other ID size, and remote frames, are never shown. The
+ * bus is listen-only.
+ */
+static void elm327_monitor_poll_can(elm327_ctx_t *e) {
+    struct can_frame rx;
+    bool printed = false;
+
+    for (unsigned i = 0; i < 16 && can_frame_recv(&rx, 0) == 0; i++) {
+        bool extended = (rx.id & CAN_EFF_FLAG) != 0;
+
+        /* Every frame of the ID size in use is shown, not only replies, so the
+         * reply ranges of elm327_can_reply_id_ok do not apply here. */
+        if (rx.dlc > 8 || (rx.id & CAN_RTR_FLAG) ||
+            extended == elm327_can_is_11bit(e))
+            continue;
+        if (e->settings.can_filter && !elm327_can_filter_id_ok(e, rx.id))
+            continue;
+        if (e->monitor == 'R') {
+            unsigned width = elm327_can_is_11bit(e) ? 0x07u : 0xFFu;
+            if (((rx.id >> 8) & width) != (e->monitor_addr & width))
+                continue;
+        }
+        if (e->monitor == 'T' && (rx.id & 0xFFu) != e->monitor_addr)
+            continue;
+        elm327_print_can_frame(e, rx.id, rx.dlc, rx.data);
+        printed = true;
+    }
+    if (printed)
+        elm327_uart_flush(e);
+}
+
+static void elm327_monitor_poll(elm327_ctx_t *e) {
+    if (elm327_is_kline(e))
+        elm327_monitor_poll_kline(e);
+    else
+        elm327_monitor_poll_can(e);
+}
+
+/** @brief Opens K-Line for monitoring; a failed open leaves no bus open. */
+static bool elm327_monitor_open_kline(void) {
+    if (vif_bus_release_all(VIF_OWNER_LINK) != ESP_OK ||
+        vif_bus_open(VIF_OWNER_LINK, VIF_BUS_KLINE, NULL) != ESP_OK ||
+        vif_bus_param_set(VIF_OWNER_LINK, VIF_BUS_KLINE, BUS_P_DATA_RATE,
+                          10400) != 0 ||
+        vif_bus_param_set(VIF_OWNER_LINK, VIF_BUS_KLINE, BUS_P_KLINE_FRAME_MODE,
+                          BUS_KLINE_FRAME_DISCOVERY) != 0 ||
+        vif_bus_param_set(VIF_OWNER_LINK, VIF_BUS_KLINE, BUS_P_CHECKSUM_RX,
+                          0) != 0) {
+        vif_bus_release_all(VIF_OWNER_LINK);
+        return false;
+    }
+    return true;
+}
+
+/** @brief Opens the 11-bit CAN bus listen-only for MR; a failed open leaves
+ * none. */
+static bool elm327_monitor_open_can(elm327_ctx_t *e) {
+    vif_bus_cfg_t cfg = {0};
+
+    elm327_bus_for_protocol(e->settings.current_protocol, &cfg, NULL);
+    cfg.listen_only = true;
+    if (vif_bus_release_all(VIF_OWNER_LINK) != ESP_OK ||
+        vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) != ESP_OK) {
+        vif_bus_release_all(VIF_OWNER_LINK);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief AT MA, MR or MT, on K-Line or CAN. With no protocol, or after a
+ * refused open, answers "?".
+ */
+static bool elm327_at_monitor_command(elm327_ctx_t *e, const char *cmd) {
+    uint8_t addr = 0;
+    bool opened = false;
+
+    if (strcmp(cmd, "MA") != 0 && strncmp(cmd, "MR", 2) != 0 &&
+        strncmp(cmd, "MT", 2) != 0)
+        return false;
+
+    /* A malformed argument is refused without touching the bus. */
+    if (cmd[1] != 'A' && at_parse_byte(&cmd[2], &addr)) {
+        /* Falls through to "?". */
+    } else if (elm327_is_kline(e)) {
+        opened = elm327_monitor_open_kline();
+    } else if (elm327_bus(e) == VIF_BUS_CAN) {
+        opened = elm327_monitor_open_can(e);
+    }
+
+    if (opened) {
+        e->monitor = cmd[1];
+        e->monitor_addr = addr;
+    } else {
+        elm327_send_string(e, "?\r");
+    }
+    return true;
+}
+
 static bool elm327_fe_start(void) {
     elm327_ctx_t *e = &g_elm327;
 
@@ -3744,6 +3901,19 @@ static bool elm327_fe_start(void) {
 static void elm327_fe_feed(const uint8_t *data, size_t len) {
     elm327_ctx_t *e = &g_elm327;
 
+    /* "Monitoring will continue until any character is received" (p.22), and
+     * the ELM327 then prints STOPPED and the prompt (p.23). The character is
+     * discarded, and so is the rest of its chunk, as after AT Z. */
+    if (e->monitor && len) {
+        e->monitor = 0;
+        vif_bus_release_all(VIF_OWNER_LINK);
+        elm327_send_string(e, "STOPPED\r\r>");
+        elm327_uart_flush(e);
+        e->line.cmdidx = 0;
+        e->line.overflow = false;
+        return;
+    }
+
     for (size_t i = 0; i < len; i++) {
         elm327_feed_byte(e, (char)data[i]);
 
@@ -3761,6 +3931,9 @@ static void elm327_fe_feed(const uint8_t *data, size_t len) {
 static void elm327_fe_stop(void) {
     elm327_ctx_t *e = &g_elm327;
     e->timing.watch.active = false;
+    /* A monitor never started a session, so its StopCommunication is skipped:
+     * the K-Line driver sends nothing while it is not connected (kline.c). */
+    e->monitor = 0;
 
     /* Whatever the last command answered is still in the tx buffer; the client
      * should see it before the grammar changes underneath it. */
@@ -3784,7 +3957,14 @@ static void elm327_fe_stop(void) {
     }
 }
 
-static void elm327_fe_poll(void) { elm327_observe_late_replies(&g_elm327); }
+static void elm327_fe_poll(void) {
+    elm327_ctx_t *e = &g_elm327;
+
+    if (e->monitor)
+        elm327_monitor_poll(e);
+    else
+        elm327_observe_late_replies(e);
+}
 
 const vif_frontend_t elm327_frontend = {
     .name = "elm327",

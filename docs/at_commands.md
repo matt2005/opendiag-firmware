@@ -97,9 +97,9 @@ Bits 5 to 1 are not used here. On a bus at any other rate a search does not send
 | `FT hh` | Filter for Transmitter = hh | ✅ |
 | `H0, H1` | Headers off, or on | ✅ |
 | `IA` | Is the protocol Active? | ✅ |
-| `MA` | Monitor All | |
-| `MR hh` | Monitor for Receiver = hh | |
-| `MT hh` | Monitor for Transmitter = hh | |
+| `MA` | Monitor All | ✅ K-Line and CAN |
+| `MR hh` | Monitor for Receiver = hh | ✅ K-Line and CAN |
+| `MT hh` | Monitor for Transmitter = hh | ✅ K-Line and CAN |
 | `NL` | Normal Length messages | ✅ |
 | `PC` | Protocol Close | ✅ |
 | `R0, R1` | Responses off, or on | ✅ |
@@ -214,6 +214,12 @@ CFC1, as p.14 states.
 | `PROGV p vvvvvvvv` | drive an OBD-II pin `p`, or release it |
 | `VIF PASSTHRU` | Select the J2534 binary frontend on the current data connection. |
 | `VIF SLCAN` | Select the SLCAN frontend on the current data connection. |
+
+### K-Line monitoring
+
+`AT MA`, `AT MR hh` and `AT MT hh` monitor K-Line on protocols 3 to 5 without initialisation or transmission (ELM327DSL v2.3 p. 22–24). Frames are split by the inter-byte gap. `MR` matches the second header byte (the target), `MT` the third (the source).
+
+On CAN (protocols 6 to C), the bus is opened listen-only, so nothing is acknowledged. `AT MR hh` compares bits 8 to 15 of a 29-bit ID with `hh`, and on an 11-bit ID only the three low bits of `hh` against bits 8 to 10, so `AT MR 10` shows the 11-bit IDs whose first digit is 0 (p. 23, p. 26). `AT MT hh` compares bits 0 to 7 (p. 24). `AT MA` shows every frame of the ID size in use that passes the receive filter set with `AT CRA` or `AT CF` (p. 26). With no protocol selected the command answers `?`. Any character from the client stops monitoring and prints `STOPPED` before the prompt (p. 23).
 
 
 ### Additional implemented commands
