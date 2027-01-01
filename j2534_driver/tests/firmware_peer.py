@@ -11,9 +11,12 @@ HELD = c.c_size_t(-1).value
 
 
 class Firmware:
+    # Functions a library beyond the fake-bus contract exports, added to the table below.
+    EXTRA_SIGNATURES = {}
+
     def __init__(self, path):
         self.core = c.CDLL(str(path))
-        self.lock = threading.RLock()
+        self.lock = self._make_lock()
         self.auto_poll = True
         # Every request answered, oldest first, as (command, max_messages); max_messages is
         # the Read's and 0 for any other command.
@@ -33,13 +36,27 @@ class Firmware:
             "j2534_core_poll": (None, []),
             "fake_clock_advance_ms": (None, [c.c_uint32]),
             "fake_bus_send_duration": (None, [c.c_int, c.c_uint32]),
+            "contract_kline_last_address": (c.c_int, []),
+            "contract_kline_connect_result": (None, [c.c_int]),
         }
+        signatures.update(self.EXTRA_SIGNATURES)
         for name, (result, arguments) in signatures.items():
             function = getattr(self.core, name)
             function.restype = result
             function.argtypes = arguments
         if self.core.contract_reset():
             raise RuntimeError("Firmware fixture initialization failed")
+
+    def _make_lock(self):
+        return threading.RLock()
+
+    def _advance_ms(self, milliseconds):
+        """Moves the fake clock. A fixture whose firmware has its own threads overrides this."""
+        self.core.fake_clock_advance_ms(milliseconds)
+
+    def _advance_until(self, microseconds):
+        """Moves the fake clock toward a deadline a held request is waiting for."""
+        self._advance_ms(max(1, -(-microseconds // 1000)))
 
     def stop(self):
         with self.lock:
@@ -78,7 +95,7 @@ class Firmware:
                 raise RuntimeError("held request with no deadline")
             now = self.core.esp_timer_get_time() & 0xffffffff
             left_us = (due.value - now) & 0xffffffff
-            self.core.fake_clock_advance_ms(max(1, -(-left_us // 1000)))
+            self._advance_until(left_us)
 
     def poll(self):
         with self.lock:
@@ -86,7 +103,7 @@ class Firmware:
 
     def advance(self, milliseconds):
         with self.lock:
-            self.core.fake_clock_advance_ms(milliseconds)
+            self._advance_ms(milliseconds)
             self.core.j2534_core_poll()
 
     def inject(self, data, protocol=3):
@@ -134,6 +151,14 @@ class Firmware:
     def send_duration(self, milliseconds):
         with self.lock:
             self.core.fake_bus_send_duration(0, milliseconds)
+
+    def kline_last_address(self):
+        with self.lock:
+            return self.core.contract_kline_last_address()
+
+    def kline_connect_result(self, result):
+        with self.lock:
+            self.core.contract_kline_connect_result(result)
 
     def peer_type(self):
         firmware = self

@@ -159,7 +159,7 @@ $(BUILD_DIR)/driver/version.res $(BUILD_DIR)/legacy/version.res $(BUILD_DIR)/con
 $(BUILD_DIR)/config/config.res: config/resource.h config/config.manifest config/config64.manifest
 endif
 
-.PHONY: all clean test repeat-test check-toolchain check-wincompat package
+.PHONY: all clean test repeat-test kline-test kline-emulated-test check-toolchain check-wincompat package
 all: $(PRODUCTS) $(BUILD_DIR)/opendiag.ini
 
 $(addprefix $(NANOPB_DIR)/,$(NANOPB_SOURCES) pb.h) $(NANOPB_GENERATOR_DEPS):
@@ -233,7 +233,7 @@ $(API_TESTS): $(BUILD_DIR)/tests/%: $(BUILD_DIR)/tests/%.o $(call objects,$(PLAT
 	$(CXX) $(LDFLAGS) -o "$@" $^ $(LDLIBS)
 LIBRARY_ARGS = --native "$(abspath $(NATIVE_LIB))" --legacy "$(abspath $(LEGACY_LIB))"
 
-test: all repeat-test $(HOST_TESTS)
+test: all repeat-test kline-test kline-emulated-test $(HOST_TESTS)
 	$(PYTHON) tests/run_tests.py --build "$(abspath $(BUILD_DIR))" $(LIBRARY_ARGS)
 HOST_TEST_BUILD ?= ../test/host/build
 # Device opens cost a fixed ~350 ms frontend handshake, so these suites shard. 0 = per CPU.
@@ -242,17 +242,37 @@ $(GENERATED_DIR)/j2534_pb2.py: $(PROTOCOL_DIR)/j2534.proto
 	@mkdir -p "$(@D)"
 	protoc -I "$(PROTOCOL_DIR)" --python_out="$(GENERATED_DIR)" "$<"
 
-repeat-test: all $(GENERATED_DIR)/j2534_pb2.py
+# The contract libraries are configured and built once, here. The test targets depend on this
+# one target, so make builds it once even under -j: the Docker test step runs make -j2, and
+# parallel cmake runs in one build directory race (truncated objects, failed configure).
+host-contracts: all $(GENERATED_DIR)/j2534_pb2.py
 	cmake -S ../test/host -B "$(HOST_TEST_BUILD)"
 	cmake --build "$(HOST_TEST_BUILD)" --target j2534_contract_firmware
+	cmake --build "$(HOST_TEST_BUILD)" --target j2534_contract_kline
+
+repeat-test: host-contracts
 	OPENDIAG_TEST_PROTO_DIR="$(abspath $(GENERATED_DIR))" \
 		$(PYTHON) tests/test_repeat_messages.py $(LIBRARY_ARGS) \
 		--jobs $(TEST_JOBS) \
 		--firmware "$(abspath $(HOST_TEST_BUILD))/libj2534_contract_firmware.$(SHARED_EXT)"
+
+kline-test: host-contracts
+	OPENDIAG_TEST_PROTO_DIR="$(abspath $(GENERATED_DIR))" \
+		$(PYTHON) tests/test_kline_init.py $(LIBRARY_ARGS) \
+		--jobs $(TEST_JOBS) \
+		--firmware "$(abspath $(HOST_TEST_BUILD))/libj2534_contract_firmware.$(SHARED_EXT)"
+
+# The real K-line driver on the emulated ECU: its own contract library, since it
+# links driver_rtos.c and not the fake K-line table (see test/host/CMakeLists.txt).
+kline-emulated-test: host-contracts
+	OPENDIAG_TEST_PROTO_DIR="$(abspath $(GENERATED_DIR))" \
+		$(PYTHON) tests/test_kline_emulated.py $(LIBRARY_ARGS) \
+		--jobs $(TEST_JOBS) \
+		--firmware "$(abspath $(HOST_TEST_BUILD))/libj2534_contract_kline.$(SHARED_EXT)"
 check-wincompat package:
 	@echo "$@ requires Windows artifacts; use: docker compose run --rm --build j2534-driver" >&2; exit 2
 else
-test repeat-test:
+test repeat-test kline-test kline-emulated-test:
 	@echo "Unit tests are native host only: make test" >&2; exit 2
 check-wincompat: all $(BUILD_DIR)/tests/abi0404.o $(BUILD_DIR)/tests/abi0500.o
 	$(PYTHON) tools/check_wincompat.py --arch $(WIN_ARCH) "$(BUILD_DIR)"

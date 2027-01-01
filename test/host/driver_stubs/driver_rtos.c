@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "driver_rtos.h"
+#include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
 #include "fake_clock.h"
@@ -17,9 +18,15 @@ static struct driver_queue *objects;
 static TaskFunction_t worker;
 static void *worker_arg;
 static bool worker_alive;
+/* The queue or semaphore the caller is blocked on while the worker runs. */
+static struct driver_queue *caller_wait;
+static int64_t caller_deadline;
+static bool worker_running;
+static jmp_buf worker_yield;
+static uint32_t notify_pending;
 int driver_allocations, driver_live_objects, driver_fail_allocation;
 int driver_queue_set_waits;
-bool driver_fail_task, driver_exit_on_wait;
+bool driver_fail_task, driver_exit_on_wait, driver_yield_on_select;
 int driver_set_joins, driver_fail_set_join;
 int driver_task_starts, driver_task_exits, driver_notifications;
 uint32_t (*driver_notify_take_hook)(void);
@@ -37,6 +44,9 @@ void driver_rtos_reset(void) {
     driver_set_joins = driver_fail_set_join = 0;
     driver_task_starts = driver_task_exits = driver_notifications = 0;
     driver_fail_task = driver_exit_on_wait = false;
+    driver_yield_on_select = worker_running = false;
+    caller_wait = NULL;
+    notify_pending = 0;
     driver_notify_take_hook = NULL;
     worker = NULL;
 }
@@ -92,6 +102,13 @@ BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item,
 }
 BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait) {
     TEST_ASSERT_FALSE(q->deleted);
+    if (!q->count && wait && driver_yield_on_select && driver_exit_on_wait &&
+        worker_alive && !worker_running) {
+        caller_wait = q;
+        caller_deadline = fake_clock_now_us() + (int64_t)wait * 1000;
+        driver_run_worker();
+        caller_wait = NULL;
+    }
     if (!q->count)
         return pdFALSE;
     if (q->set) {
@@ -128,9 +145,25 @@ QueueSetMemberHandle_t xQueueSelectFromSet(QueueSetHandle_t set,
     if (wait)
         driver_queue_set_waits++;
     QueueHandle_t member = NULL;
-    if (xQueueReceive(set, &member, 0) == pdTRUE)
+    if (xQueueReceive(set, &member, 0) == pdTRUE) {
         member->selected++;
-    return member;
+        return member;
+    }
+    if (driver_yield_on_select && worker_running && wait) {
+        /* The worker is idle. Return to the caller once its queue or semaphore
+         * has a result, or its own wait has run out. The worker re-enters at
+         * its top the next time a caller blocks. Otherwise let this wait pass
+         * on the fake clock, firing any scheduled events on the way. */
+        if (caller_wait && caller_wait->count)
+            longjmp(worker_yield, 1);
+        int64_t step = (int64_t)wait * 1000;
+        if (caller_wait && caller_deadline - fake_clock_now_us() < step)
+            step = caller_deadline - fake_clock_now_us();
+        fake_clock_advance_us(step > 0 ? step : 0);
+        if (caller_wait && fake_clock_now_us() >= caller_deadline)
+            longjmp(worker_yield, 1);
+    }
+    return NULL;
 }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
     struct driver_queue *q = xQueueCreate(1, 0);
@@ -152,12 +185,17 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t wait) {
     TEST_ASSERT_NOT_NULL(q);
     TEST_ASSERT_FALSE(q->deleted);
     if (!q->count && wait && driver_exit_on_wait && worker_alive && !q->mutex) {
+        caller_wait = q;
+        caller_deadline = fake_clock_now_us() + (int64_t)wait * 1000;
         driver_run_worker();
+        caller_wait = NULL;
     }
     if (!q->count && wait) {
         TEST_ASSERT_FALSE(q->mutex);
         TEST_ASSERT_TRUE(wait != portMAX_DELAY);
-        fake_clock_advance_ms(wait);
+        /* With the worker serving the wait, its time has already passed. */
+        if (!driver_yield_on_select || !worker_alive)
+            fake_clock_advance_ms(wait);
     }
     return xQueueReceive(q, NULL, 0);
 }
@@ -174,10 +212,22 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack,
     driver_task_starts++;
     return pdPASS;
 }
+void driver_rtos_serve_callers(void) {
+    driver_exit_on_wait = driver_yield_on_select = true;
+}
+void driver_rtos_clear_worker_state(void) {
+    worker_running = false;
+    caller_wait = NULL;
+    notify_pending = 0;
+}
 void driver_run_worker(void) {
     TEST_ASSERT_TRUE(worker_alive);
-    worker(worker_arg);
-    TEST_ASSERT_FALSE(worker_alive);
+    worker_running = true;
+    if (setjmp(worker_yield) == 0) {
+        worker(worker_arg);
+        TEST_ASSERT_FALSE(worker_alive);
+    }
+    worker_running = false;
 }
 void vTaskDelete(TaskHandle_t task) {
     TEST_ASSERT_NULL(task); /* Never force-delete a live worker. */
@@ -189,14 +239,36 @@ void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t *woken) {
     TEST_ASSERT_TRUE(worker_alive);
     TEST_ASSERT_NOT_NULL(task);
     driver_notifications++;
+    if (driver_yield_on_select)
+        notify_pending++;
 }
 /* Named ulTaskNotifyTake here; freertos/task.h renames it to driver_task_take
  * for every suite that links this file, so it does not clash with the
  * idf_stub.c version that the other suites use. */
 uint32_t ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t ticks_to_wait) {
-    (void)clear_on_exit;
     if (driver_notify_take_hook)
         return driver_notify_take_hook();
-    fake_clock_advance_ms((uint32_t)ticks_to_wait);
-    return 0;
+    if (!driver_yield_on_select) {
+        (void)clear_on_exit;
+        fake_clock_advance_ms((uint32_t)ticks_to_wait);
+        return 0;
+    }
+    /* A notification ends the wait where it arrives. Scheduled events run on
+     * the way to the deadline, one at a time, so the clock stops at the event
+     * that gave the notification, as it does on the chip. */
+    int64_t end = fake_clock_now_us() + (int64_t)ticks_to_wait * 1000;
+    for (;;) {
+        if (notify_pending) {
+            uint32_t n = notify_pending;
+            notify_pending = clear_on_exit ? 0 : notify_pending - 1;
+            return n;
+        }
+        int64_t now = fake_clock_now_us();
+        int64_t next = fake_clock_next_event_us();
+        if (next < 0 || next > end) {
+            fake_clock_advance_us(end > now ? end - now : 0);
+            return 0;
+        }
+        fake_clock_advance_us(next > now ? next - now : 0);
+    }
 }

@@ -126,7 +126,20 @@ static uint32_t g_now_sub_us;
 
 uint32_t fake_clock_ms(void) { return g_now_ms; }
 
-void fake_clock_advance_ms(uint32_t ms) { g_now_ms += ms; }
+static void run_events_until(uint64_t target_us);
+static void clear_events(void);
+
+void fake_clock_advance_us(int64_t us) {
+    run_events_until((uint64_t)((int64_t)g_now_ms * 1000 + g_now_sub_us + us));
+}
+
+void fake_clock_advance_ms(uint32_t ms) {
+    fake_clock_advance_us((int64_t)ms * 1000);
+}
+
+int64_t fake_clock_now_us(void) {
+    return (int64_t)g_now_ms * 1000 + g_now_sub_us;
+}
 
 static void timers_disarm(void);
 
@@ -134,6 +147,7 @@ void fake_clock_reset(void) {
     g_now_ms = 0;
     g_now_sub_us = 0;
     timers_disarm();
+    clear_events();
 }
 
 int64_t esp_timer_get_time(void) {
@@ -141,6 +155,9 @@ int64_t esp_timer_get_time(void) {
      * caller never leaves the loop. One microsecond per read is enough, and it
      * keeps the microsecond clock consistent with the millisecond one. */
     g_now_sub_us++;
+    /* A scheduled event (a byte on the K-line model) arrives when the busy
+     * wait reaches its time, not when the next advance happens to run. */
+    run_events_until((uint64_t)((int64_t)g_now_ms * 1000 + g_now_sub_us));
     return (int64_t)g_now_ms * 1000 + g_now_sub_us;
 }
 
@@ -153,6 +170,72 @@ static void clock_advance_to_us(uint64_t target_us) {
     g_now_sub_us += (uint32_t)(target_us - now);
     g_now_ms += g_now_sub_us / 1000;
     g_now_sub_us %= 1000;
+}
+
+/* ------------------------------------------------------------------ *
+ * Scheduled events
+ * ------------------------------------------------------------------ *
+ *
+ * A test that models something arriving on a wire (an ECU's bytes, the edges
+ * of its sync pattern) schedules a callback for the moment it happens.
+ * Advancing the clock runs each callback in time order with the clock standing
+ * at its time, so an ISR that reads esp_timer_get_time() sees the edge time and
+ * not the end of the wait.
+ */
+
+#define FAKE_EVENT_MAX 128
+
+struct fake_event {
+    uint64_t at_us;
+    void (*fn)(void *);
+    void *arg;
+    bool used;
+};
+
+static struct fake_event g_events[FAKE_EVENT_MAX];
+
+static void clear_events(void) { memset(g_events, 0, sizeof(g_events)); }
+
+void fake_clock_at(int64_t at_us, void (*fn)(void *), void *arg) {
+    for (unsigned i = 0; i < FAKE_EVENT_MAX; i++) {
+        if (!g_events[i].used) {
+            g_events[i].at_us = (uint64_t)at_us;
+            g_events[i].fn = fn;
+            g_events[i].arg = arg;
+            g_events[i].used = true;
+            return;
+        }
+    }
+    idf_stub_abort(__FILE__, __LINE__, "too many scheduled clock events");
+}
+
+static struct fake_event *earliest_event(uint64_t limit_us) {
+    struct fake_event *first = NULL;
+    for (unsigned i = 0; i < FAKE_EVENT_MAX; i++)
+        if (g_events[i].used && g_events[i].at_us <= limit_us &&
+            (!first || g_events[i].at_us < first->at_us))
+            first = &g_events[i];
+    return first;
+}
+
+int64_t fake_clock_next_event_us(void) {
+    struct fake_event *e = earliest_event(UINT64_MAX);
+    return e ? (int64_t)e->at_us : -1;
+}
+
+/** Run every event due by @p target_us in time order, then stand at it. */
+static void run_events_until(uint64_t target_us) {
+    struct fake_event *e;
+
+    while ((e = earliest_event(target_us)) != NULL) {
+        void (*fn)(void *) = e->fn;
+        void *arg = e->arg;
+
+        e->used = false;
+        clock_advance_to_us(e->at_us);
+        fn(arg);
+    }
+    clock_advance_to_us(target_us);
 }
 
 /* ------------------------------------------------------------------ *
@@ -313,7 +396,7 @@ uint32_t ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t ticks_to_wait) {
         uint64_t now = (uint64_t)g_now_ms * 1000 + g_now_sub_us;
         if (timer && (ticks_to_wait == portMAX_DELAY ||
                       timer->due_us <= now + (uint64_t)ticks_to_wait * 1000)) {
-            clock_advance_to_us(timer->due_us);
+            run_events_until(timer->due_us);
             timer->armed = false;
             timer->args.callback(timer->args.arg);
         } else if (ticks_to_wait == portMAX_DELAY) {
@@ -337,6 +420,10 @@ uint32_t ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t ticks_to_wait) {
  * ------------------------------------------------------------------ */
 
 static int g_lock_balance;
+
+/* A library that links driver_rtos.c for its semaphores defines these there,
+ * with blocking semantics, so it builds this file with the define set. */
+#ifndef IDF_STUB_DRIVER_SEMAPHORES
 static int g_mutex_token;
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
@@ -365,6 +452,7 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) {
     g_lock_balance--;
     return pdTRUE;
 }
+#endif
 
 int idf_stub_lock_balance(void) { return g_lock_balance; }
 

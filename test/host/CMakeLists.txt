@@ -144,6 +144,7 @@ set(SUITES
     test_can_load
     test_kline_init_cov
     test_kline_api_cov
+    test_kline_emulation
     test_utility_cov
     test_comm_iface_cov
     test_button_cov
@@ -229,6 +230,16 @@ set(test_j2534_FW ${test_slcan_FW}
 set(test_kline_codec_cov_FW   ${test_kline_codec_FW})
 set(test_kline_init_cov_FW    ${test_kline_driver_FW})
 set(test_kline_api_cov_FW     ${test_kline_driver_FW})
+# The real K-line driver on an emulated wire (fakes/fake_kline_phy.c). The
+# suite does not include kline.c, so it is listed here.
+set(test_kline_emulation_FW
+    ${FW_DIR}/bus/kline/kline.c
+    ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c
+    ${FW_DIR}/bus/bus_tx.c
+    ${FW_DIR}/util/utility.c
+    driver_stubs/driver_rtos.c
+    fakes/fake_kline_phy.c)
 set(test_utility_cov_FW       "")
 set(test_comm_iface_cov_FW    "")
 set(test_button_cov_FW        "")
@@ -250,6 +261,52 @@ else()
     target_link_options(j2534_contract_firmware PRIVATE -Wl,--no-undefined)
 endif()
 
+# The J2534 contract with the real K-line driver on the emulated wire. It is
+# the same core and fake buses as j2534_contract_firmware, with three changes:
+#   - driver_rtos_threaded.c is the RTOS: the driver's worker is a real thread,
+#     so it keeps its own stack while the peer polls a held request. idf_stub.c's
+#     semaphores and task functions are left out (the object below is built with
+#     IDF_STUB_DRIVER_SEMAPHORES, and the driver_stubs headers rename the rest).
+#   - fake_bus.c leaves out its K-line table (FAKE_BUS_REAL_KLINE), and
+#     fake_gpio.c is not linked: fake_kline_phy.c provides the GPIO.
+#   - td_framework and td_fakes are not linked whole, for the same reasons.
+add_library(idf_stub_kline_obj OBJECT stubs/idf_stub.c)
+target_compile_definitions(idf_stub_kline_obj PRIVATE IDF_STUB_DRIVER_SEMAPHORES)
+set_target_properties(idf_stub_kline_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# The driver and its wire build with driver_stubs' task headers, so that their
+# task functions are driver_rtos_threaded.c's. The rest keep idf_stub's: the
+# frontend's link task is then the caller's thread, which vif_bus_open() checks.
+add_library(kline_driver_obj OBJECT
+    ${FW_DIR}/bus/kline/kline.c
+    ${FW_DIR}/bus/bus_tx.c
+    driver_stubs/driver_rtos_threaded.c
+    fakes/fake_kline_phy.c)
+target_include_directories(kline_driver_obj BEFORE PRIVATE driver_stubs)
+target_compile_definitions(kline_driver_obj PRIVATE DRIVER_RTOS_PLAIN_SEMAPHORES)
+set_target_properties(kline_driver_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(j2534_contract_kline SHARED EXCLUDE_FROM_ALL
+    fakes/j2534_contract_firmware.c
+    fakes/j2534_contract_kline.c
+    ${test_j2534_FW}
+    fakes/fake_board.c
+    fakes/fake_bus.c
+    fakes/fake_bus_tx_worker.c
+    fakes/fake_can_bus.c
+    fakes/fake_led.c
+    fakes/fake_ble_uart.c
+    fakes/fake_port.c
+    framework/td_test.c
+    $<TARGET_OBJECTS:idf_stub_kline_obj>
+    $<TARGET_OBJECTS:kline_driver_obj>)
+target_compile_definitions(j2534_contract_kline PRIVATE FAKE_BUS_REAL_KLINE)
+find_package(Threads REQUIRED)
+target_link_libraries(j2534_contract_kline PRIVATE Threads::Threads)
+if(APPLE)
+    target_link_options(j2534_contract_kline PRIVATE -Wl,-undefined,error)
+else()
+    target_link_options(j2534_contract_kline PRIVATE -Wl,--no-undefined)
+endif()
+
 if(COVERAGE)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         set(COV_FLAGS -fprofile-instr-generate -fcoverage-mapping)
@@ -264,6 +321,7 @@ foreach(suite ${SUITES})
     if(suite STREQUAL "test_can_driver" OR suite STREQUAL "test_kline_driver"
        OR suite STREQUAL "test_bus_tx_worker"
        OR suite STREQUAL "test_kline_init_cov" OR suite STREQUAL "test_kline_api_cov"
+       OR suite STREQUAL "test_kline_emulation"
        OR suite STREQUAL "test_bus_tx_worker_cov" OR suite STREQUAL "test_can_driver_cov")
         target_include_directories(${suite} BEFORE PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/driver_stubs)

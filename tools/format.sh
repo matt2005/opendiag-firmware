@@ -21,8 +21,8 @@ cd "$SCRIPT_DIR/.."
 IGNORE_FILE=.clang-format-ignore
 
 # The output differs between clang-format releases, so the check only means
-# something with the pinned one. Install it with: pip install clang-format==19.1.7
-REQUIRED_CLANG_FORMAT=19.1.7
+# something with the pinned one. Install it with: pip install clang-format==23.1.5
+REQUIRED_CLANG_FORMAT=23.1.5
 if ! clang-format --version | grep -q "version $REQUIRED_CLANG_FORMAT"; then
     echo "format.sh: needs clang-format $REQUIRED_CLANG_FORMAT, found: $(clang-format --version)" >&2
     exit 1

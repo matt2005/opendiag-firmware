@@ -474,6 +474,7 @@ static int fake_get_param(bus_param_t p, uint32_t *out) {
     }
 }
 
+#ifndef FAKE_BUS_REAL_KLINE
 static int fake_kline_ioctl(bus_ioctl_t id, const void *in, void *out) {
     switch (id) {
     case BUS_IOCTL_FIVE_BAUD_INIT:
@@ -566,6 +567,7 @@ static int fake_kline_ioctl(bus_ioctl_t id, const void *in, void *out) {
         return BUS_ERR_UNSUPPORTED;
     }
 }
+#endif /* FAKE_BUS_REAL_KLINE */
 
 static void fake_get_stats(fake_bus_id_t id, bus_stats_t *out) {
     if (out) {
@@ -603,12 +605,18 @@ static void fake_reset_stats(fake_bus_id_t id) {
     static void prefix##_stats(bus_stats_t *o) { fake_get_stats(id, o); }      \
     static void prefix##_clear(void) { fake_reset_stats(id); }
 
-static bus_listener_t fk_kline_listener, fk_pwm_listener, fk_vpw_listener;
+#ifndef FAKE_BUS_REAL_KLINE
+static bus_listener_t fk_kline_listener;
+#endif /* FAKE_BUS_REAL_KLINE */
+static bus_listener_t fk_pwm_listener, fk_vpw_listener;
 
+#ifndef FAKE_BUS_REAL_KLINE
 FAKE_BUS_VTABLE(fk_kline, FAKE_BUS_KLINE, "K-Line")
+#endif /* FAKE_BUS_REAL_KLINE */
 FAKE_BUS_VTABLE(fk_pwm, FAKE_BUS_J1850_PWM, "J1850 PWM")
 FAKE_BUS_VTABLE(fk_vpw, FAKE_BUS_J1850_VPW, "J1850 VPW")
 
+#ifndef FAKE_BUS_REAL_KLINE
 const bus_ops_t kline_bus_ops = {
     .name = "K-Line",
     .open = fk_kline_open,
@@ -623,6 +631,7 @@ const bus_ops_t kline_bus_ops = {
     .reset_stats = fk_kline_clear,
     .listener = &fk_kline_listener,
 };
+#endif /* FAKE_BUS_REAL_KLINE */
 
 const bus_ops_t j1850_pwm_bus_ops = {
     .name = "J1850 PWM",
