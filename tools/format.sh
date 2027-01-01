@@ -16,6 +16,14 @@ set -e
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR/.."
 
+# The output differs between clang-format releases, so the check only means
+# something with the pinned one. Install it with: pip install clang-format==23.1.5
+REQUIRED_CLANG_FORMAT=23.1.5
+if ! clang-format --version | grep -q "version $REQUIRED_CLANG_FORMAT"; then
+    echo "format.sh: needs clang-format $REQUIRED_CLANG_FORMAT, found: $(clang-format --version)" >&2
+    exit 1
+fi
+
 MODE="-i"
 if [ "$1" = "--check" ]; then
     MODE="--dry-run --Werror"

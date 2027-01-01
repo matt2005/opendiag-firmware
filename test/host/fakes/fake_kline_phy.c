@@ -12,14 +12,15 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "freertos/queue.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "fake_clock.h"
 #include "fake_kline_phy.h"
-#include "freertos/queue.h"
 #include "pinout.h"
 
-/* The 5 baud slot the driver transmits and the ECU samples (ISO 14230-2: 200 ms). */
+/* The 5 baud slot the driver transmits and the ECU samples (ISO 14230-2: 200
+ * ms). */
 #define BIT_5BAUD_US 200000
 /* One character at 10400 baud: 10 bit times of 96 us, rounded. */
 #define BYTE_US 961
@@ -155,7 +156,8 @@ static void ecu_answer_5baud(int64_t stop_start_us) {
     g.state = ECU_WAIT_INV_KB2;
 }
 
-/** Address decoded from the pattern: bits 0 to 7, LSB first, sampled mid-slot. */
+/** Address decoded from the pattern: bits 0 to 7, LSB first, sampled mid-slot.
+ */
 static int decode_address(void) {
     int address = 0;
 
@@ -204,8 +206,8 @@ static void tx_edge(int level) {
             pattern_add(level, now);
         /* The stop bit's rising edge closes the pattern. Only it lands on
          * slot nine, so falls inside the address never reach this test. */
-        if (level == 1 && g.tx_level == 0 &&
-            now >= stop - BIT_5BAUD_US / 4 && now <= stop + BIT_5BAUD_US / 4) {
+        if (level == 1 && g.tx_level == 0 && now >= stop - BIT_5BAUD_US / 4 &&
+            now <= stop + BIT_5BAUD_US / 4) {
             g.decoded_address = decode_address();
             if (g.decoded_address == g.address)
                 ecu_answer_5baud(now);
@@ -227,7 +229,8 @@ static void ecu_hear(uint8_t b) {
             return;
         }
         /* Without the inverted key byte an ISO 9141-2 ECU keeps waiting. A
-         * model that does not require it starts communication with this byte. */
+         * model that does not require it starts communication with this byte.
+         */
         if (g.require_inv_kb2)
             return;
         g.state = ECU_COMM;
